@@ -1,8 +1,7 @@
 # Portföy Takip
 
-Kişisel yatırımlarımı (BIST hisseleri, kripto, döviz, TEFAS fonları, altın/gümüş) tek
-bir ekranda görmek için yazdığım masaüstü uygulama. Aracı kurumlar arası dağınık
-portföyü elle takip etmekten sıkılınca çıktı ortaya.
+Kişisel yatırımlarımı tek bir ekranda görmek için yazdığım masaüstü uygulama.
+Aracı kurumlar arası dağınık portföyü elle takip etmekten sıkılınca çıktı ortaya.
 
 Uygulama işlemleri otomatik çekmiyor — "TUPRAS'tan 300 TL'den 10 adet aldım" gibi
 işlemleri elle giriyorsunuz, uygulama bunlardan portföyünüzü hesaplayıp güncel piyasa
@@ -35,7 +34,7 @@ Kapsam dışı: otomatik broker entegrasyonu (API ile alım-satım senkronizasyo
 
 ## Ekran görüntüsü
 
-*(eklenecek)*
+
 
 ## Kurulum
 
