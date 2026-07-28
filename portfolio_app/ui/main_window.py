@@ -41,6 +41,27 @@ COLUMNS = [
 NUMERIC_COLUMNS = {3, 4, 5, 6, 7, 8}
 PNL_COLUMNS = {7, 8}
 
+# Bu sütunların başlığı, görüntüleme para birimine (TL/USD) göre parantez
+# içinde sembol alır (ör. "Ort. Maliyet (₺)" / "Ort. Maliyet ($)").
+CURRENCY_COLUMNS = {4: "Ort. Maliyet", 5: "Güncel Fiyat", 6: "Güncel Değer", 7: "Kâr/Zarar"}
+CURRENCY_SYMBOLS = {"TRY": "₺", "USD": "$"}
+
+
+def _convert_currency(amount: float | None, native: str, target: str, usdtry_rate: float | None) -> float | None:
+    """amount'u native para biriminden target'a çevirir. native == target ise
+    olduğu gibi döner; farklıysa güncel USD/TRY kuru gerekir (yoksa None döner)."""
+    if amount is None:
+        return None
+    if native == target:
+        return amount
+    if usdtry_rate is None:
+        return None
+    if native == "TRY" and target == "USD":
+        return amount / usdtry_rate
+    if native == "USD" and target == "TRY":
+        return amount * usdtry_rate
+    return None
+
 # Her varlık türü, pasta grafikteki sabit sıralı kategorik paletten kendi rengini alır;
 # böylece tablodaki "Tür" etiketi ile dağılım grafiğindeki dilim rengi tutarlı kalır.
 ASSET_TYPE_COLORS = {
@@ -74,7 +95,8 @@ class PriceFetchWorker(QThread):
     # Signal(object), Signal(dict) değil: dict'in anahtarları int (asset_id) olduğu
     # için Qt'nin QVariantMap dönüşümü (yalnızca str key destekler) veriyi sessizce
     # boşaltıyordu — object olarak taşımak Python dict'i olduğu gibi geçirir.
-    finished_with_prices = Signal(object)
+    # İkinci object parametresi: o anki USD/TRY kuru (TL/USD görüntüleme çevrimi için).
+    finished_with_prices = Signal(object, object)
 
     def __init__(self, holdings: list[dict]):
         super().__init__()
@@ -92,7 +114,8 @@ class PriceFetchWorker(QThread):
             for asset_id, price in executor.map(fetch_one, self.holdings):
                 results[asset_id] = price
 
-        self.finished_with_prices.emit(results)
+        usdtry_rate = price_providers.get_usd_try_rate()
+        self.finished_with_prices.emit(results, usdtry_rate)
 
 
 class MainWindow(QMainWindow):
@@ -105,6 +128,9 @@ class MainWindow(QMainWindow):
         self.holdings: list[dict] = []
         self.worker: PriceFetchWorker | None = None
         self.current_portfolio_id: int = db.get_portfolios()[0]["id"]
+        self.display_currency: str = "TRY"
+        self.last_prices: dict = {}
+        self.last_usdtry_rate: float | None = None
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -163,6 +189,11 @@ class MainWindow(QMainWindow):
         self.view_alerts_button = QPushButton(" Alarmlar")
         self.view_alerts_button.setIcon(style.standardIcon(QStyle.SP_FileDialogListView))
         self.view_alerts_button.clicked.connect(self.on_view_alerts)
+        self.currency_toggle_button = QPushButton(self._currency_button_label())
+        self.currency_toggle_button.setToolTip(
+            "Değer ve kâr/zararı TL ile USD arasında görüntülemek için tıklayın."
+        )
+        self.currency_toggle_button.clicked.connect(self.on_toggle_currency)
         self.status_label = QLabel("Henüz güncellenmedi")
 
         icon_size = QSize(15, 15)
@@ -184,6 +215,8 @@ class MainWindow(QMainWindow):
         button_row.addWidget(_make_separator())
         button_row.addWidget(self.add_alert_button)
         button_row.addWidget(self.view_alerts_button)
+        button_row.addWidget(_make_separator())
+        button_row.addWidget(self.currency_toggle_button)
         button_row.addWidget(_make_separator())
         button_row.addWidget(QLabel("Tür Filtresi:"))
         button_row.addWidget(self.type_filter_combo)
@@ -364,35 +397,78 @@ class MainWindow(QMainWindow):
         self.render_table()
         self.kpi_asset_count.set_value(str(len(self.holdings)))
 
+    def _currency_button_label(self) -> str:
+        return "₺ TL" if self.display_currency == "TRY" else "$ USD"
+
+    def on_toggle_currency(self):
+        self.display_currency = "USD" if self.display_currency == "TRY" else "TRY"
+        self.currency_toggle_button.setText(self._currency_button_label())
+        self.render_table(self.last_prices)
+        self.update_kpis(self.last_prices)
+
+    def _prices_in_try(self, prices: dict) -> dict:
+        """Ham (native para birimindeki) fiyatları TL'ye çevirir — pasta grafiği
+        ve gün sonu snapshot'ı her zaman TL bazlı tutulur (görüntüleme geçişinden
+        bağımsız), aksi halde farklı para birimindeki varlıklar orantısız
+        büyür/küçülür."""
+        result = {}
+        for item in self.holdings:
+            asset = item["asset"]
+            price = prices.get(asset["id"])
+            if price is None:
+                continue
+            native = price_providers.asset_native_currency(asset["symbol"], asset["asset_type"])
+            converted = _convert_currency(price, native, "TRY", self.last_usdtry_rate)
+            if converted is not None:
+                result[asset["id"]] = converted
+        return result
+
     def update_kpis(self, prices: dict):
-        priced = [
-            item for item in self.holdings
-            if prices.get(item["asset"]["id"]) is not None
-        ]
-        total_value = sum(item["quantity"] * prices[item["asset"]["id"]] for item in priced)
-        total_cost = sum(item["quantity"] * item["avg_cost"] for item in priced)
+        target = self.display_currency
+        total_value = 0.0
+        total_cost = 0.0
+        for item in self.holdings:
+            asset = item["asset"]
+            price = prices.get(asset["id"])
+            if price is None:
+                continue
+            native = price_providers.asset_native_currency(asset["symbol"], asset["asset_type"])
+            price_disp = _convert_currency(price, native, target, self.last_usdtry_rate)
+            cost_disp = _convert_currency(item["avg_cost"], native, target, self.last_usdtry_rate)
+            if price_disp is None or cost_disp is None:
+                continue
+            total_value += item["quantity"] * price_disp
+            total_cost += item["quantity"] * cost_disp
+
         total_pnl = total_value - total_cost
         total_pnl_pct = (total_pnl / total_cost * 100) if total_cost else 0.0
         pnl_color = theme.GOOD if total_pnl >= 0 else theme.CRITICAL
         arrow = "▲" if total_pnl >= 0 else "▼"
+        symbol = CURRENCY_SYMBOLS[target]
 
-        self.kpi_total_value.set_value(f"{total_value:.2f} ₺")
-        self.kpi_total_pnl.set_value(f"{arrow} {total_pnl:+.2f} ₺", pnl_color)
+        self.kpi_total_value.set_value(f"{total_value:.2f} {symbol}")
+        self.kpi_total_pnl.set_value(f"{arrow} {total_pnl:+.2f} {symbol}", pnl_color)
         self.kpi_total_pnl_pct.set_value(f"{arrow} {total_pnl_pct:+.2f}%", pnl_color)
         self.kpi_asset_count.set_value(str(len(self.holdings)))
 
     def render_table(self, prices: dict | None = None):
         prices = prices or {}
+        target = self.display_currency
+        symbol = CURRENCY_SYMBOLS[target]
+        for col, base_label in CURRENCY_COLUMNS.items():
+            self.table.horizontalHeaderItem(col).setText(f"{base_label} ({symbol})")
+
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(self.holdings))
         for row, item in enumerate(self.holdings):
             asset = item["asset"]
             quantity = item["quantity"]
-            avg_cost = item["avg_cost"]
-            price = prices.get(asset["id"])
+            native = price_providers.asset_native_currency(asset["symbol"], asset["asset_type"])
+            avg_cost = _convert_currency(item["avg_cost"], native, target, self.last_usdtry_rate)
+            price = _convert_currency(prices.get(asset["id"]), native, target, self.last_usdtry_rate)
 
             current_value = cost_value = pnl = pnl_pct = None
-            if price is not None:
+            if price is not None and avg_cost is not None:
                 current_value = quantity * price
                 cost_value = quantity * avg_cost
                 pnl = current_value - cost_value
@@ -403,7 +479,7 @@ class MainWindow(QMainWindow):
                 QTableWidgetItem(asset["name"] or ""),
                 QTableWidgetItem(ASSET_TYPE_LABELS.get(asset["asset_type"], asset["asset_type"])),
                 NumericTableWidgetItem(quantity, f"{quantity:g}"),
-                NumericTableWidgetItem(avg_cost, f"{avg_cost:.2f}"),
+                NumericTableWidgetItem(avg_cost, f"{avg_cost:.2f}" if avg_cost is not None else "—"),
                 NumericTableWidgetItem(price, f"{price:.2f}" if price is not None else "—"),
                 NumericTableWidgetItem(current_value, f"{current_value:.2f}" if current_value is not None else "—"),
                 NumericTableWidgetItem(pnl, f"{pnl:.2f}" if pnl is not None else "—"),
@@ -436,16 +512,19 @@ class MainWindow(QMainWindow):
         self.worker.finished_with_prices.connect(self.on_prices_ready)
         self.worker.start()
 
-    def on_prices_ready(self, prices: dict):
+    def on_prices_ready(self, prices: dict, usdtry_rate: float | None):
+        self.last_prices = prices
+        self.last_usdtry_rate = usdtry_rate
         self.render_table(prices)
-        self.charts_panel.update_distribution(self.holdings, prices)
+        prices_try = self._prices_in_try(prices)
+        self.charts_panel.update_distribution(self.holdings, prices_try)
         self.update_kpis(prices)
         self.check_alerts(prices)
 
         total_value = sum(
-            item["quantity"] * prices[item["asset"]["id"]]
+            item["quantity"] * prices_try[item["asset"]["id"]]
             for item in self.holdings
-            if prices.get(item["asset"]["id"]) is not None
+            if prices_try.get(item["asset"]["id"]) is not None
         )
         if total_value > 0:
             db.save_portfolio_snapshot(self.current_portfolio_id, date.today().isoformat(), total_value)
@@ -467,6 +546,8 @@ class MainWindow(QMainWindow):
             self.table.setRowHidden(row, type_mismatch or text_mismatch)
 
     def check_alerts(self, prices: dict):
+        # Hedef fiyat, varlığın doğal para biriminde (ör. USDT paritesi için USD)
+        # karşılaştırılır — TL/USD görüntüleme geçişinden etkilenmez.
         for alert in db.get_active_alerts():
             price = prices.get(alert["asset_id"])
             if price is None:
@@ -508,7 +589,12 @@ class MainWindow(QMainWindow):
         # utf-8-sig: Excel'in Türkçe karakterleri BOM olmadan bozarak göstermesini önler.
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             writer = csv.writer(f)
-            writer.writerow(COLUMNS)
+            # Statik COLUMNS değil, tablonun o anki başlıkları yazılıyor — para
+            # birimi sütunları (Ort. Maliyet/Güncel Fiyat/Değer/Kâr-Zarar) TL/USD
+            # geçişine göre parantez içindeki sembolü değiştiriyor (bkz. CURRENCY_COLUMNS).
+            writer.writerow(
+                self.table.horizontalHeaderItem(col).text() for col in range(self.table.columnCount())
+            )
             for row in range(self.table.rowCount()):
                 if self.table.isRowHidden(row):
                     continue

@@ -207,6 +207,53 @@ tutarlı); PriceCache ise dış API'lerden periyodik çekilip güncel değerleme
            tür altında iki ayrı (biri fiyatsız/hatalı) varlık olarak duruyor. Yeni
            "Varlığı Sil" özelliğiyle bu yanlış-türdeki kayıtlar temizlenebilir.
         5. Tüm bu düzeltmeler `dist\PortfoyTakip.exe` yeniden derlenip test edildi.
+      - Altıncı tur — TL/USD görüntüleme geçişi (kullanıcı isteği: "BTCUSDT
+        girersem portföyde dolar olarak gözüksün, karışıklığı önlemek için
+        TL/USD arası geçiş yapan bir buton olsun"):
+        - Beşinci turda eklenen USDT→TL zorunlu çevrimi **geri alındı**:
+          `fetch_crypto_price` artık Binance'ten geleni olduğu gibi (USDT
+          paritesi için USD, TRY paritesi için TL) döner, çevrim yapmaz.
+          Yeni `price_providers.asset_native_currency(symbol, asset_type)`
+          bir varlığın fiyatının hangi para biriminde olduğunu ('TRY'/'USD')
+          döner (crypto + `USDT/BUSD/FDUSD/USDC/USD` sonekli semboller → USD,
+          `TRY` sonekli → TRY, diğer tüm türler → TRY). `get_usd_try_rate()`
+          (eski `_get_usdtry_rate`) artık public ve UI katmanında kullanılıyor.
+        - `main_window.py`'de araç çubuğuna bir **₺ TL / $ USD geçiş butonu**
+          eklendi (`currency_toggle_button`, `on_toggle_currency`). Tıklanınca
+          `self.display_currency` "TRY"/"USD" arasında değişir ve tablo+KPI
+          kartları son çekilen fiyatlarla (`self.last_prices`,
+          `self.last_usdtry_rate`) yeniden çizilir — ağa tekrar istek atmaz.
+          `_convert_currency(amount, native, target, usdtry_rate)` her hücreyi
+          (Ort. Maliyet, Güncel Fiyat, Güncel Değer, Kâr/Zarar) varlığın doğal
+          biriminden seçili görüntüleme birimine çevirir; sütun başlıkları da
+          seçili birimin sembolünü parantezle gösterecek şekilde güncellenir
+          (`CURRENCY_COLUMNS`). Kâr/Zarar **%** sütunu kasıtlı olarak
+          çevrilmiyor — oran olduğu için hangi para biriminde gösterilirse
+          gösterilsin aynı kalır.
+        - **Önemli:** pasta grafiği (dağılım) ve günlük snapshot (zaman içinde
+          değer grafiği) TL/USD geçişinden bağımsız olarak **her zaman TL**
+          bazlı hesaplanıyor (`MainWindow._prices_in_try`) — aksi halde USD
+          bazlı kripto ile TL bazlı hisse/fon karışık toplanıp oranlar/toplam
+          yanlış çıkardı. CSV dışa aktarma artık statik `COLUMNS` yerine
+          tablonun o anki (para birimine göre değişen) başlık metnini yazıyor.
+        - **Bilinen davranış değişikliği:** Fiyat alarmları (`price_alerts`),
+          hedef fiyatı artık varlığın doğal para biriminde karşılaştırıyor
+          (ör. BTCUSDT için USD). Beşinci turdan önce (zorunlu TL çevrimi
+          varken) girilmiş USDT parite alarmları varsa hedef fiyat o zaman TL
+          cinsinden girilmiş olabilir ve artık yanlış eşiği kontrol eder —
+          otomatik göç edilmedi, gerekirse kullanıcı alarmı silip yeniden
+          eklemeli.
+        - Bu değişiklik ayrıca beşinci turda not edilen "eski kripto
+          işlemlerinin ortalama maliyeti muhtemelen ham USDT fiyatıyla
+          girilmiş" tutarsızlığını da çözüyor: artık hem güncel fiyat hem de
+          kullanıcının girdiği birim fiyat aynı doğal para biriminde (USD)
+          karşılaştırıldığı için kâr/zarar hesap tutarlılığı sağlanıyor.
+        - Offscreen (`QT_QPA_PLATFORM=offscreen`) bir akıllı test ile TL↔USD
+          geçişinin hem tablo hücrelerinde hem KPI kartlarında doğru
+          hesaplandığı (ör. 95000 USD × 41.5 kur = 3.942.500 TL) doğrulandı;
+          gerçek `.exe` henüz bu turla yeniden derlenmedi (bkz. Bölüm 6 —
+          kod değişikliğinden sonra .exe kullanan kullanıcıya haber
+          verilecekse yeniden derlenmeli).
 
 ### Faz 3 (ileride)
 - [x] Çoklu portföy desteği (`portfolios` tablosu; eski tek-portföy veritabanları

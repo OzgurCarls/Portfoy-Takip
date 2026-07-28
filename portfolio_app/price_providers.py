@@ -6,6 +6,11 @@ Desteklenen asset_type değerleri: 'stock' (yfinance, örn. TUPRS.IS),
 TL alış fiyatı — sembol sabittir, kullanıcı girişi UI tarafında salt-okunur yapılır).
 
 Her fonksiyon hata durumunda None döner; UI bu durumu "veri alınamadı" olarak gösterir.
+
+Not: fetch_* fonksiyonları fiyatı **kendi doğal para biriminde** döner (ör. BTCUSDT
+için USD, TUPRS.IS için TL) — burada TL'ye zorlama çevrim yapılmaz. Bir varlığın
+hangi para biriminde fiyatlandığını öğrenmek için asset_native_currency() kullanılır;
+TL/USD arası görüntüleme çevrimi UI katmanında (main_window.py) yapılır.
 """
 import time
 from datetime import date, timedelta
@@ -31,7 +36,9 @@ GOLD_GRAM_CODE = "GA"
 SILVER_GRAM_CODE = "GAG"
 
 
-def _get_usdtry_rate() -> float | None:
+def get_usd_try_rate() -> float | None:
+    """Güncel USD/TRY kurunu döner (kısa süreli önbellekli — bkz. _USDTRY_CACHE_TTL_SECONDS).
+    UI katmanı, TL/USD görüntüleme çevrimi için bu kuru kullanır."""
     now = time.monotonic()
     if _usdtry_cache["rate"] is not None and now - _usdtry_cache["ts"] < _USDTRY_CACHE_TTL_SECONDS:
         return _usdtry_cache["rate"]
@@ -42,25 +49,33 @@ def _get_usdtry_rate() -> float | None:
     return rate
 
 
+# Binance paritelerinin büyük çoğunluğu (ör. XRPUSDT, BTCUSDT) USD bazlı fiyat
+# döndürür; bunlar asset_native_currency() tarafından "USD" olarak işaretlenir.
+CRYPTO_USD_SUFFIXES = ("USDT", "BUSD", "FDUSD", "USDC", "USD")
+CRYPTO_TRY_SUFFIXES = ("TRY",)
+
+
+def asset_native_currency(symbol: str, asset_type: str) -> str:
+    """Bir varlığın fiyatının/maliyetinin ifade edildiği para birimini döner
+    ('TRY' ya da 'USD'). UI, TL/USD görüntüleme geçişinde bunu kullanarak
+    fiyat, ortalama maliyet, güncel değer ve kâr/zarar tutarlarını çevirir."""
+    if asset_type == "crypto":
+        symbol_upper = symbol.upper()
+        if symbol_upper.endswith(CRYPTO_TRY_SUFFIXES):
+            return "TRY"
+        if symbol_upper.endswith(CRYPTO_USD_SUFFIXES):
+            return "USD"
+        return "USD"
+    return "TRY"
+
+
 def fetch_crypto_price(symbol: str) -> float | None:
     try:
         resp = requests.get(BINANCE_TICKER_URL, params={"symbol": symbol}, timeout=5)
         resp.raise_for_status()
-        price = float(resp.json()["price"])
+        return float(resp.json()["price"])
     except Exception:
         return None
-
-    # Binance paritelerinin büyük çoğunluğu (ör. XRPUSDT, BTCUSDT) USDT/USD bazlı
-    # fiyat döndürür; uygulamanın geri kalanı (KPI kartları, tablo, CSV) her yerde
-    # TL varsayıyor. Bu yüzden USDT fiyatını güncel USD/TRY kuruyla TL'ye çeviriyoruz.
-    # TRY paritesi zaten TL olduğu için (ör. BTCTRY) olduğu gibi bırakılıyor.
-    symbol_upper = symbol.upper()
-    if symbol_upper.endswith("USDT"):
-        usdtry = _get_usdtry_rate()
-        if usdtry is None:
-            return None
-        return price * usdtry
-    return price
 
 
 def fetch_stock_price(symbol: str) -> float | None:
